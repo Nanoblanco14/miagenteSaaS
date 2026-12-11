@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { authenticateRequest, verifyOrgAccess, apiError, serverError } from "@/lib/api-auth";
 
 // GET /api/inbox/unread?org_id=xxx
@@ -18,35 +19,28 @@ export async function GET(req: NextRequest) {
 
         const sb = getSupabaseAdmin();
 
-        // Get all leads for this org that have messages
-        const { data: leads, error: leadsError } = await sb
-            .from("leads")
-            .select("id")
-            .eq("organization_id", orgId);
-
-        if (leadsError || !leads) {
+        // Mensajes de todos los leads de la org, del más nuevo al más viejo.
+        // Filtro por JOIN (no `.in("lead_id", ids)`, que revienta la URL con
+        // muchos leads) y paginado (PostgREST corta en 1000 filas).
+        let messages: { lead_id: string; role: string }[];
+        try {
+            messages = await fetchAllRows((from, to) =>
+                sb
+                    .from("lead_messages")
+                    .select("lead_id, role, created_at, leads!inner(organization_id)", {
+                        count: "exact",
+                    })
+                    .eq("leads.organization_id", orgId)
+                    .order("created_at", { ascending: false })
+                    .order("id", { ascending: false })
+                    .range(from, to)
+            );
+        } catch (err) {
+            console.error("[API:inbox-unread:GET]", err);
             return NextResponse.json({ count: 0 });
         }
 
-        if (leads.length === 0) {
-            return NextResponse.json({ count: 0 });
-        }
-
-        // For each lead, get the last message and check if it's from 'user'
         let pendingCount = 0;
-
-        // Batch: get the latest message per lead
-        const leadIds = leads.map((l) => l.id);
-
-        const { data: messages, error: msgError } = await sb
-            .from("lead_messages")
-            .select("lead_id, role, created_at")
-            .in("lead_id", leadIds)
-            .order("created_at", { ascending: false });
-
-        if (msgError || !messages) {
-            return NextResponse.json({ count: 0 });
-        }
 
         // Group by lead_id and get the latest message role
         const latestByLead = new Map<string, string>();

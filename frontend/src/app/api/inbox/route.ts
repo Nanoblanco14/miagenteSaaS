@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import {
     authenticateRequest,
     verifyOrgAccess,
@@ -27,37 +28,50 @@ export async function GET(req: NextRequest) {
         // LEFT join (sin !inner): un lead con stage_id vacío o con una etapa
         // borrada DEBE seguir apareciendo en el inbox. Con !inner desaparecía
         // por completo de la bandeja.
-        const { data: leads, error: leadsError } = await db
-            .from("leads")
-            .select(`
+        // Paginado: PostgREST corta en 1000 filas sin avisar.
+        const leads = await fetchAllRows((from, to) =>
+            db
+                .from("leads")
+                .select(
+                    `
                 id, name, phone, source, stage_id, chat_status,
                 is_bot_paused, created_at,
                 pipeline_stages(name, color)
-            `)
-            .eq("organization_id", orgId)
-            .eq("source", "whatsapp")
-            .order("created_at", { ascending: false });
+            `,
+                    { count: "exact" }
+                )
+                .eq("organization_id", orgId)
+                .eq("source", "whatsapp")
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false })
+                .range(from, to)
+        );
 
-        if (leadsError) throw leadsError;
-
-        if (!leads || leads.length === 0) {
+        if (leads.length === 0) {
             return NextResponse.json({ data: [] });
         }
 
-        // For each lead, get latest message and message count
-        const leadIds = leads.map((l) => l.id);
-
-        const { data: allMessages, error: msgError } = await db
-            .from("lead_messages")
-            .select("id, lead_id, role, content, created_at")
-            .in("lead_id", leadIds)
-            .order("created_at", { ascending: false });
-
-        if (msgError) throw msgError;
+        // Mensajes de esos leads. Se filtra por JOIN con leads y NO con
+        // `.in("lead_id", leadIds)`: esa lista viaja en la URL y, pasados
+        // ~680 leads, Supabase la rechaza con 400 → el Inbox completo caía
+        // con "Error interno del servidor".
+        const allMessages = await fetchAllRows((from, to) =>
+            db
+                .from("lead_messages")
+                .select(
+                    "id, lead_id, role, content, created_at, leads!inner(organization_id, source)",
+                    { count: "exact" }
+                )
+                .eq("leads.organization_id", orgId)
+                .eq("leads.source", "whatsapp")
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false })
+                .range(from, to)
+        );
 
         // Group messages by lead
         const messagesByLead = new Map<string, typeof allMessages>();
-        for (const msg of allMessages || []) {
+        for (const msg of allMessages) {
             const existing = messagesByLead.get(msg.lead_id) || [];
             existing.push(msg);
             messagesByLead.set(msg.lead_id, existing);
