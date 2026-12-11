@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { authenticateRequest, verifyOrgAccess, apiError, serverError } from "@/lib/api-auth";
 
 // ── GET /api/analytics?org_id=xxx ─────────────────────────
@@ -37,20 +38,33 @@ export async function GET(req: NextRequest) {
         let aiMessages = 0;
         let allMessages: { role: string; created_at: string }[] = [];
         if (leadIds.length > 0) {
+            // Filtro por JOIN con leads: `.in("lead_id", ids)` falla (400)
+            // cuando la org pasa de ~680 leads (los ids viajan en la URL).
             const { count, error: msgError } = await db
                 .from("lead_messages")
-                .select("id", { count: "exact", head: true })
+                .select("id, leads!inner(organization_id)", { count: "exact", head: true })
                 .eq("role", "assistant")
-                .in("lead_id", leadIds);
-            if (!msgError) aiMessages = count ?? 0;
+                .eq("leads.organization_id", orgId);
+            if (msgError) console.error("[API:analytics:GET] aiMessages", msgError);
+            else aiMessages = count ?? 0;
 
-            // Fetch message timestamps for peak hours analysis
-            const { data: msgData } = await db
-                .from("lead_messages")
-                .select("role, created_at")
-                .in("lead_id", leadIds)
-                .order("created_at", { ascending: true });
-            allMessages = msgData || [];
+            // Fetch message timestamps for peak hours analysis (paginado:
+            // PostgREST corta en 1000 filas sin avisar)
+            try {
+                allMessages = await fetchAllRows((from, to) =>
+                    db
+                        .from("lead_messages")
+                        .select("role, created_at, leads!inner(organization_id)", {
+                            count: "exact",
+                        })
+                        .eq("leads.organization_id", orgId)
+                        .order("created_at", { ascending: true })
+                        .order("id", { ascending: true })
+                        .range(from, to)
+                );
+            } catch (err) {
+                console.error("[API:analytics:GET] peak hours", err);
+            }
         }
 
         const allLeads = leads || [];

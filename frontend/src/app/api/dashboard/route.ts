@@ -109,15 +109,17 @@ export async function GET(req: NextRequest) {
         const checklistMax = Object.keys(checklist).length;
 
         // ── AI messages count ──────────────────────────────────
-        const leadIds = allLeads.map((l) => l.id);
+        // Filtro por JOIN con leads: `.in("lead_id", ids)` falla (400) cuando
+        // la org pasa de ~680 leads porque los ids viajan en la URL.
         let aiMessages = 0;
-        if (leadIds.length > 0) {
+        if (allLeads.length > 0) {
             const { count, error: msgError } = await db
                 .from("lead_messages")
-                .select("id", { count: "exact", head: true })
+                .select("id, leads!inner(organization_id)", { count: "exact", head: true })
                 .eq("role", "assistant")
-                .in("lead_id", leadIds);
-            if (!msgError) aiMessages = count ?? 0;
+                .eq("leads.organization_id", orgId);
+            if (msgError) console.error("[API:dashboard:GET] aiMessages", msgError);
+            else aiMessages = count ?? 0;
         }
 
         // ── KPI calculations ──────────────────────────────────

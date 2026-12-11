@@ -40,11 +40,13 @@ export async function GET(req: NextRequest) {
         }
 
         // 2. Search messages for content matches
-        const leadIds = allLeads.map((l) => l.id);
+        // Filtro por JOIN con leads (no `.in("lead_id", ids)`: con muchos
+        // leads la URL supera el límite de Supabase y responde 400).
         const { data: matchingMsgs, error: msgErr } = await db
             .from("lead_messages")
-            .select("id, lead_id, role, content, created_at")
-            .in("lead_id", leadIds)
+            .select("id, lead_id, role, content, created_at, leads!inner(organization_id, source)")
+            .eq("leads.organization_id", orgId)
+            .eq("leads.source", "whatsapp")
             .ilike("content", `%${q}%`)
             .order("created_at", { ascending: false })
             .limit(100);
